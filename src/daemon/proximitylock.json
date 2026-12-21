@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Description": "Locks the session when a paired Bluetooth device moves away",
+        "Name": "Bluetooth Proximity Lock"
+    },
+    "X-KDE-Kded-autoload": true,
+    "X-KDE-Kded-load-on-demand": false,
+    "X-KDE-Kded-phase": 1
+}

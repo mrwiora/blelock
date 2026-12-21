@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 proximitylock contributors
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+                          http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name="proximitylockrc"/>
+  <group name="General">
+    <entry name="Enabled" type="Bool">
+      <label>Lock the session when the device moves away</label>
+      <default>false</default>
+    </entry>
+    <entry name="DeviceAddress" type="String">
+      <label>Bluetooth identity address (AA:BB:CC:DD:EE:FF) of the paired device</label>
+      <default></default>
+    </entry>
+    <entry name="LockDistance" type="Double">
+      <label>Estimated distance in metres beyond which the session is locked</label>
+      <default>3.0</default>
+      <min>0.5</min>
+      <max>30.0</max>
+    </entry>
+    <entry name="Hysteresis" type="Double">
+      <label>Metres the device must come closer than the lock distance to count as present again</label>
+      <default>1.0</default>
+      <min>0.1</min>
+      <max>10.0</max>
+    </entry>
+    <entry name="LockDelay" type="Int">
+      <label>Seconds the device must stay beyond the lock distance before locking</label>
+      <default>10</default>
+      <min>2</min>
+      <max>300</max>
+    </entry>
+    <entry name="SignalLossTimeout" type="Int">
+      <label>Seconds without any signal from the device before locking</label>
+      <default>30</default>
+      <min>5</min>
+      <max>600</max>
+    </entry>
+  </group>
+  <group name="Calibration">
+    <entry name="RssiAtOneMeter" type="Int">
+      <label>Measured signal strength (dBm) at a distance of one metre</label>
+      <default>-60</default>
+      <min>-100</min>
+      <max>-20</max>
+    </entry>
+    <entry name="PathLossExponent" type="Double">
+      <label>Path loss exponent of the environment (2 = free space, 3–4 = indoor with obstacles)</label>
+      <default>2.5</default>
+      <min>1.5</min>
+      <max>5.0</max>
+    </entry>
+  </group>
+</kcfg>

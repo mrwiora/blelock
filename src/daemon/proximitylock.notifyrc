@@ -1,0 +1,25 @@
+[Global]
+IconName=preferences-system-bluetooth
+Comment=Bluetooth Proximity Lock
+Name=Bluetooth Proximity Lock
+
+[Event/armed]
+Name=Proximity lock active
+Comment=The device was detected nearby and the session will lock when it moves away
+Action=None
+
+[Event/locking]
+Name=Locking the session
+Comment=The device moved away or its signal was lost
+Action=Popup
+
+[Event/lockFailed]
+Name=Locking failed
+Comment=The session could not be locked
+Action=Popup
+Urgency=Critical
+
+[Event/configurationError]
+Name=Configuration problem
+Comment=Proximity lock is enabled but cannot be used with the current configuration
+Action=Popup

@@ -1,0 +1,7 @@
+File=proximitylock.kcfg
+ClassName=ProximityLockSettings
+Mutators=true
+DefaultValueGetters=true
+GenerateProperties=true
+ParentInConstructor=true
+Notifiers=true

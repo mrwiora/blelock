@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Description": "Lock the session when a paired Bluetooth device moves away",
+        "Icon": "preferences-system-bluetooth",
+        "Name": "Proximity Lock"
+    },
+    "X-KDE-Keywords": "bluetooth,proximity,lock,screen lock,distance,away,phone,watch",
+    "X-KDE-System-Settings-Parent-Category": "security-privacy",
+    "X-KDE-Weight": 60
+}

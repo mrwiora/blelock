@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# systemd user unit for the Go proximity lock daemon.
+# Install:  ~/.config/systemd/user/ or /usr/lib/systemd/user/
+# Enable:   systemctl --user enable --now proximitylockd.service
+# Check:    systemd-analyze --user security proximitylockd.service
+#
+# Do not run it together with the kded6 module "proximitylock" (both would lock).
+
+[Unit]
+Description=Bluetooth proximity lock (Go daemon)
+Documentation=file:///usr/share/doc/proximitylockd/README.md
+PartOf=graphical-session.target
+After=graphical-session.target bluetooth.target
+Requisite=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.kde.proximitylockd
+ExecStart=/usr/bin/proximitylockd
+Restart=on-failure
+RestartSec=2s
+
+# Sandboxing. The daemon only needs: read ~/.config/proximitylockrc, connect
+# to the session and system D-Bus sockets. Options that need unprivileged user
+# namespaces in user units (ProtectSystem, ProtectHome, PrivateTmp) are
+# skipped silently by systemd where those are unavailable.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @clock @debug @module @raw-io @reboot @swap @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+[Install]
+WantedBy=graphical-session.target
