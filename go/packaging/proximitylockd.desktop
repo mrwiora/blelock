@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Identity for desktop notifications ("desktop-entry" hint): Plasma shows this
+# name and icon and lists the app in System Settings › Notifications.
+[Desktop Entry]
+Type=Application
+Name=Proximity Lock
+Comment=Locks the session when a paired Bluetooth device moves away
+Icon=system-lock-screen
+Exec=systemctl --user start proximitylockd.service
+NoDisplay=true
+X-KDE-StartupNotify=false

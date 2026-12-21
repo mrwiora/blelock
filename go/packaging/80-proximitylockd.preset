@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Enable the proximity lock daemon in every user session. It idles until a
+# device is chosen in System Settings › Proximity Lock.
+enable proximitylockd.service

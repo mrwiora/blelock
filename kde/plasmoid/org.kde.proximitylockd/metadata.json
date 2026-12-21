@@ -1,0 +1,22 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "proximitylock contributors"
+            }
+        ],
+        "Category": "System Services",
+        "Description": "Shows the Bluetooth proximity lock status and estimated distance",
+        "Icon": "system-lock-screen",
+        "Id": "org.kde.proximitylockd",
+        "License": "GPL-2.0-or-later",
+        "Name": "Proximity Lock",
+        "Version": "0.2.0",
+        "EnabledByDefault": true
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-DBusActivationService": "org.kde.proximitylockd",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "SystemServices"
+}

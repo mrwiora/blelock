@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# D-Bus activation: a call to org.kde.proximitylockd (settings page, widget)
+# starts the daemon through its sandboxed systemd user unit. Exec is /bin/false
+# on purpose: the daemon must never be started outside that unit.
+[D-BUS Service]
+Name=org.kde.proximitylockd
+Exec=/bin/false
+SystemdService=proximitylockd.service

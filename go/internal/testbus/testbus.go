@@ -1,41 +1,31 @@
 // SPDX-FileCopyrightText: 2026 proximitylock contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Package testbus starts private dbus-daemons for tests, so they never touch
-// the real bluetoothd, screen locker or logind.
+// Package testbus wraps privatebus for tests.
 package testbus
 
 import (
-	"bufio"
-	"os/exec"
-	"strings"
+	"errors"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
+
+	"proximitylock/internal/privatebus"
 )
 
-// Start launches a private bus and returns its address. Skips the test when
-// dbus-daemon is not installed.
+// Start launches a private bus for the test and returns its address. Skips
+// the test when dbus-daemon is not installed.
 func Start(t testing.TB) string {
 	t.Helper()
-	path, err := exec.LookPath("dbus-daemon")
-	if err != nil {
+	bus, err := privatebus.Start("")
+	if errors.Is(err, privatebus.ErrNoDaemon) {
 		t.Skip("dbus-daemon not installed; run go/tools/test.sh")
 	}
-	cmd := exec.Command(path, "--session", "--nofork", "--nopidfile", "--print-address=1")
-	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatalf("dbus-daemon: %v", err)
-	}
-	return strings.TrimSpace(line)
+	t.Cleanup(bus.Close)
+	return bus.Address
 }
 
 // Connect opens a new connection to addr, closed at test cleanup.

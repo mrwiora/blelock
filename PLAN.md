@@ -232,6 +232,192 @@ harmless but duplicated). Basic level first, Security+ afterwards.
       late response, oversized/short input, downgrade attempt; integration with a fake phone on the private bus
 - [ ] 10. Docs: README/SECURITY.md sections for the Go variant, changelog
 
+## Iteration 2b — D-Bus status interface and proximity simulator (started 2026-12-19)
+
+Goal: drive the real daemon with a **simulated device over D-Bus**: set a distance (or
+walk the device away), watch the daemon's estimate and state, without Bluetooth
+hardware and without touching the real bluetoothd / screen locker.
+
+```mermaid
+flowchart LR
+  CLI["proximitysim distance 4.5 / walk 10 20s / status"] -- "control (private system bus)" --> SIM
+  subgraph SIM [proximitysim serve — own private buses]
+    FB[fake bluetoothd<br/>simulated device] --- FS[fake ScreenSaver] --- FL[fake logind]
+  end
+  D[proximitylockd<br/>DBUS_*_BUS_ADDRESS from env file] -- org.bluez --> FB
+  D -- ScreenSaver / logind --> FS
+  W["proximitysim watch"] -- "org.kde.proximitylockd.Status1 (private session bus)" --> D
+```
+
+Steps:
+- [x] 1. `org.kde.proximitylockd.Status1` on the session bus (`/org/kde/proximitylockd`):
+      `GetStatus() → a{sv}`, `ReloadConfiguration()`, signal `StatusChanged(a{sv})`
+      (immediately on state change, otherwise ≤ 1/s); introspectable; read-only
+- [x] 2. `internal/privatebus`: start dbus-daemons (shared by tests and the simulator)
+- [x] 3. Fake bluetoothd: configurable device address/name
+- [x] 4. `internal/sim`: control interface `org.kde.proximitylock.Simulator1` on the private
+      system bus — SetDistance, SetRssi, SetJitter, Walk, SetAdvertising, SetPowered, SetPaired,
+      RemoveDevice, AddDevice, SetName, Unlock, SetLockBehaviour, Status; strict input validation;
+      distance → RSSI with the same log-distance model (simulator calibration)
+- [x] 5. `cmd/proximitysim`: `serve` (private buses only, env file in `$XDG_RUNTIME_DIR`, 0600),
+      client subcommands, `watch` (daemon status signal)
+- [x] 6. Tests: status interface, control validation, end-to-end sim → daemon → lock; docs
+
+Found while implementing: godbus converts mismatched argument types of exported
+methods with `reflect.Convert` (silent wrap-around) → simulator methods check the exact
+wire signature. Smoke test of the real binaries: `go/tools/test.sh smoke`.
+Step 6 of iteration 2 (status interface) is done by step 1 here; KCM support is still open.
+
+Safety: the simulator only ever runs on buses it starts itself; it never connects to the
+real session or system bus, so it cannot claim `org.freedesktop.ScreenSaver` in the user session.
+
+## Iteration 3 — KDE integration for the Go daemon (confirmed 2026-12-19)
+
+Decision (2026-12-19): only the Go variant is developed further; the C++ tree is reference
+material. The daemon keeps all logic; KDE integration is **presentation and settings only**.
+
+### What KDE offers (verified in the Plasma 6.8 / KF 6.32 container)
+
+| Need | No compiled code? | Basis |
+|---|---|---|
+| Plasma widget (tray icon + popup) | ✓ pure QML package | `org.kde.plasma.workspace.dbus`: `Properties` (live, follows PropertiesChanged), `SignalWatcher`, `asyncCall`, `DBusServiceWatcher` — Plasma-internal QML API, no KF stability guarantee |
+| System Settings page (KCM) | ✗ | KCMUtils loads `main.qml` only from a compiled `KQuickConfigModule` plugin → thin C++ shim (no logic) |
+| Notifications | ✓ from Go | `org.freedesktop.Notifications` + `proximitylockd.notifyrc` (events configurable in Plasma's notification settings) |
+
+### Proposed architecture
+
+```mermaid
+flowchart LR
+  subgraph go [proximitylockd — all logic, validation, config writes]
+    ST[Status1<br/>D-Bus properties + PropertiesChanged]
+    SE[Settings1<br/>Get/Set a{sv}, ListPairedDevices, UseCurrentSignalAsReference]
+    N[notifications]
+  end
+  W[Plasma widget<br/>pure QML] -- Properties --> ST
+  W -- asyncCall --> SE
+  K[KCM: QML + ~40 lines C++ boilerplate<br/>or settings inside the widget] -- asyncCall --> SE
+  K -- Properties --> ST
+  N --> NS[(Plasma notifications)]
+  SE -- strict writer, atomic, 0600 --> CFG[(proximitylockrc)]
+```
+
+- **Status1 → D-Bus properties** (`State`, `Distance`, `Rssi`, `Available`, `DeviceName`, `Message`, …)
+  with `PropertiesChanged` (≤ 1/s, immediate on state change): QML binds to them without polling.
+- **Settings1** (new, validated with the same rules as the file reader, exact signatures):
+  `GetSettings() → a{sv}`, `SetSettings(a{sv})`, `ListPairedDevices() → a(ss)` (names sanitised),
+  `UseCurrentSignalAsReference()`. The daemon is the only writer of `proximitylockrc`
+  (atomic, 0600, KConfig-compatible).
+- **Notifications** from Go: armed, locking (reason), lock failed, configuration error, and
+  **"monitoring disabled"** whenever it is switched off, so silent disabling by another
+  same-user process is visible.
+- **Widget**: tray icon colour/shape by state, popup with distance gauge, signal, device,
+  status message, enable switch, link to settings; hides when the daemon is not running.
+- **Settings UI**: device picker (paired devices from the daemon), lock distance/hysteresis/delays,
+  calibration ("device is 1 m away now"), live values.
+
+Security notes: same-user processes can already edit the config file; Settings1 does not
+widen that boundary, but makes changes visible (notification) and validated. Nothing in the
+UI path can unlock. Device names are sanitised in the daemon and rendered as plain text in QML.
+
+### Steps (after confirmation)
+
+- [x] 1. Status1 as D-Bus properties + PropertiesChanged (keep GetStatus for CLI)
+- [x] 2. Strict KConfig writer + Settings1 (validation shared with the reader), tests incl. negative cases
+- [x] 3. Notifications (+ notifyrc), tested against a fake notification server on the private bus
+- [x] 4. Plasma widget (pure QML), tested with the simulator (`proximitysim exec -- plasmawindowed`) + screenshot in the KDE container
+- [x] 5. Settings UI (variant per open question 2), tested with the simulator
+- [x] 0. Move the C++ tree to `legacy/`
+- [x] 6. Packaging: install layout (binary, unit, widget, KCM, .desktop), `go/README.md`, `kde/README.md`
+
+Found while implementing (verified in the Plasma 6.8 container):
+- `org.kde.plasma.workspace.dbus` sends a call with an **empty body** when an explicit
+  signature is not written as a struct (`a{sv}` → must be `(a{sv})`).
+- Strings and numbers from GetAll / method replies arrive in QML wrapped as `{value: …}`;
+  booleans and later PropertiesChanged values arrive plain → `DaemonClient` normalises
+  everything; QML tests compare strictly so a regression fails.
+- Plain JS integers are encoded as int32 even for double settings → typed wrappers
+  (`new DBus.double`, `new DBus.int32`) for every Settings1 value.
+- Screenshots caught what the first tests did not (empty error banners, NaN distance):
+  `kde/tools/test.sh` keeps producing them for review.
+
+### Installation test in a real Plasma session (2026-12-21, qemu-lab VM `arch-kde`, Plasma 6.8.4 / KF 6.33 / Qt 6.12)
+
+Built and installed in the VM (Go tests pass there too); daemon as the real sandboxed
+systemd user unit, `proximitysim` as the only fake (bluetoothd, via a TEST-ONLY drop-in
+setting `DBUS_SYSTEM_BUS_ADDRESS`); session bus, KCM, widget, notifications and
+kscreenlocker real.
+
+Verified: KRunner finds the page; "Start and enable service" enables/starts the unit;
+device picker, Apply, file written 0600; live status; notifications with app name/icon;
+tray widget; **walking the device away locked the real screen** (Departing → lock after
+exactly LockDelay, kscreenlocker confirmed in 28 ms); unlock while away → no relock;
+device back → re-armed; widget switch off → file + "switched off" notification.
+
+Bugs found only there, fixed:
+- **Sandbox blocked config writes** (`ProtectHome=read-only`): config moved to
+  `~/.config/proximitylockd/` with `ConfigurationDirectory=proximitylockd`
+  (**breaking**: old `~/.config/proximitylockrc` is ignored); the KConfig notify trigger was removed.
+- ComboBox `contentItem` override broke the Breeze popup (TypeError on click).
+- Widget not shown in the tray: needs `KPlugin.EnabledByDefault: true`.
+- Daemon restart discarded unsaved KCM edits; KCM did not follow changes made in the widget.
+- Duplicate title and configure button in the tray popup.
+
+qemu-lab feedback (black screen: ~20 s llvmpipe glamor probe in Xorg + slow first boot;
+readiness wait; text-only file transfer) reported to the `mcp-qemu-lab` session via Herdr.
+
+### Decisions (2026-12-19)
+
+- Settings: **System Settings KCM** (QML + thin C++ boilerplate, no logic) **and** a pure-QML tray widget.
+- C++ tree moved to `legacy/` (reference only, not built).
+- Notifications: yes, all listed events. Sent directly by Go (`desktop-entry` hint + a
+  NoDisplay `.desktop` file, so Plasma lists the app in its notification settings). A
+  `notifyrc` is not shipped: per-event settings are applied by KNotification in the sender,
+  which a Go daemon does not use.
+
+### Former open questions (iteration 3)
+
+1. Widget + notifications as the main UX — agreed?
+2. Settings: **(a)** System Settings KCM with thin C++ boilerplate (discoverable, the KDE way;
+   needs CMake/KF6 build), or **(b)** settings page inside the widget (pure QML, no C++ at all)?
+3. C++ tree (`src/`, `autotests/`, root CMake, `tools/container/`): keep as reference, move to
+   `legacy/`, or delete? (Deleting **breaks** the kded6 install path and the C++ test suite.)
+
+## Iteration 4 — simplified build and installation (confirmed 2026-12-21)
+
+Goal: install = package, pair, pick the device. No manual service start, no second
+build system for users, simulator not in the normal install.
+
+```mermaid
+flowchart LR
+  SRC[source tree] -->|"cmake (builds Go via go build)"| B[build]
+  B -->|cmake --install| FS["/usr/lib/proximitylockd/proximitylockd<br/>systemd user unit + preset<br/>D-Bus activation file<br/>notification .desktop<br/>KCM plugin + Plasma widget"]
+  PKG["PKGBUILD (Arch)"] -->|makepkg -si| FS
+  FS -->|"preset: enabled for all users"| U[daemon in every session]
+  FS -->|"D-Bus activation: KCM/widget start it if needed"| U
+```
+
+- [x] 1. Top-level `CMakeLists.txt`: builds the daemon with `go build` (custom target), the KCM and
+      widget (`kde/`), installs everything; option `PROXIMITYLOCK_DEVTOOLS` (default OFF) for
+      `proximitysim`; `ctest` runs the Go tests
+- [x] 2. Daemon moves to `/usr/lib/proximitylockd/proximitylockd` (libexec: not a user command);
+      unit generated from `proximitylockd.service.in`
+- [x] 3. Systemd user preset (`enable proximitylockd.service`) and D-Bus activation file
+      (`org.kde.proximitylockd.service`, `SystemdService=proximitylockd.service`)
+- [x] 4. `packaging/arch/PKGBUILD`: split packages `proximitylock` and `proximitylock-devtools`;
+      `.install` applies the preset globally on install, disables on removal
+- [x] 5. KDE container test builds and installs from the top level (checks the install layout)
+- [x] 6. Fresh qemu-lab VM: build with makepkg, install with pacman, log in, verify without manual steps
+- [x] 7. Docs: root README "Install", go/README, kde/README
+
+Decisions: enabling the user unit by default is safe because the daemon idles until a device is
+configured; D-Bus activation also covers systems that ignore presets.
+
+Verified in a fresh qemu-lab VM (arch-kde 20261221): `makepkg -si` (check() runs the Go suite),
+preset applied globally, daemon running right after the first login without any manual step,
+settings page restarts a stopped daemon via D-Bus activation, `pacman -R` removes everything incl.
+the global enable link (user settings stay). Known: a daemon already running in a session keeps
+running after package removal until logout; Go binary no longer stripped by CMake (makepkg strips).
+
 ## Open questions (iteration 2)
 
 1. ~~Daemon language~~ → Go alternative in `go/`, C++ kept (2026-12-18).

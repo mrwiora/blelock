@@ -120,9 +120,10 @@ When the user requests a programming task, **do not start coding immediately.**
   
 # PROJECT SPECIFIC GUIDELINES - maintained by LLM
 
-- Project: KDE Plasma 6 Bluetooth proximity lock (kded6 module + QML KCM), C++20/Qt6/KF6. See PLAN.md, README.md, SECURITY.md.
-- Host has no compiler/KDE dev packages: build and test only via `tools/container/build-and-test.sh [smoke]` (Docker, Arch image).
-- Invariants that must not regress: never unlock; fail closed once armed; paired devices only; discovery on a dedicated bus connection; lock state only from the owner of org.freedesktop.ScreenSaver; remote strings escaped/sanitised before display. Each has a test in autotests/.
-- `src/core` stays free of D-Bus/Bluetooth/KDE dependencies; time is always passed in (testable).
-- `go/`: alternative Go daemon (systemd user service), same config file and policy. Build/test only via `go/tools/test.sh [vuln|tidy]` (Docker). Dependencies: godbus only. All component state lives on one event-loop goroutine (`internal/eventloop`); D-Bus calls run in goroutines and post results back. Discovery calls go through one worker so Stop/Start stay ordered.
-- Go invariants (tests in `go/internal/...`): signals from bluetoothd only from the `org.bluez` owner; `internal/core` and `internal/config` stdlib-only.
+- Project: KDE Plasma 6 Bluetooth proximity lock. **Only the Go variant (`go/`) is developed**; `legacy/` holds the first C++ kded6/KCM implementation as reference (not built, not maintained). See PLAN.md, README.md, SECURITY.md, go/README.md.
+- Architecture rule: the Go daemon does all logic, validation and config writes; KDE parts (`kde/`: KCM with thin C++ boilerplate, pure-QML Plasma widget) only present state and forward settings over D-Bus.
+- Host has no compiler/KDE dev packages: build and test only in Docker — `go/tools/test.sh [smoke|vuln|tidy]`; KDE parts in the KDE container (`kde/tools/`).
+- Invariants that must not regress (each has a test): never unlock; fail closed once armed; paired devices only; signals from bluetoothd only from the `org.bluez` owner; lock state only from the owner of org.freedesktop.ScreenSaver; remote strings sanitised before display; config validated, KConfig flags/expansion rejected.
+- `go/internal/core` and `go/internal/config` stay stdlib-only; time is passed in. All component state lives on one event-loop goroutine (`internal/eventloop`); D-Bus calls run in goroutines and post results back; discovery calls go through one worker so Stop/Start stay ordered.
+- godbus converts mismatched argument types of exported methods with reflect.Convert (silent numeric wrap-around): every exported method with arguments must take `dbus.Message` and check the exact signature.
+- `proximitysim` runs only on private buses it starts itself; never point it at the real session/system bus.

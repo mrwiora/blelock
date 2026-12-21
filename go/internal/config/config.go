@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 proximitylock contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Package config reads the same proximitylockrc the KCM writes (KConfig INI
-// format, schema src/settings/proximitylock.kcfg) and validates it strictly.
+// Package config reads and writes proximitylockrc (KConfig INI format, keys
+// of the former KConfigXT schema legacy/src/settings/proximitylock.kcfg) and
+// validates it strictly. The daemon is the only writer (Settings1); the file
+// may also be edited by hand.
 //
-// Only the subset of the KConfig format the KCM produces is accepted. Entry
+// Only the subset of the KConfig format the writer produces is accepted. Entry
 // flags ("[$i]", "[$e]", locale suffixes), shell expansion, duplicate keys
 // and unknown keys in our groups are rejected, so the daemon never acts on a
 // value it interprets differently from KConfig.
@@ -19,12 +21,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"proximitylock/internal/core"
 )
 
-// FileName is the KConfig file name shared with the KCM.
+// FileName is the configuration file name.
 const FileName = "proximitylockrc"
 
 // MaxFileSize bounds what is read before parsing.
@@ -45,8 +46,20 @@ type Result struct {
 	Error   string
 }
 
-// Path returns $XDG_CONFIG_HOME/proximitylockrc (default ~/.config).
+// DirName is the configuration directory below $XDG_CONFIG_HOME. A
+// directory of its own lets the systemd unit grant write access to exactly
+// it (ConfigurationDirectory=proximitylockd) instead of all of ~/.config.
+const DirName = "proximitylockd"
+
+// Path returns the configuration file:
+//  1. $CONFIGURATION_DIRECTORY/proximitylockrc (set by systemd for
+//     ConfigurationDirectory=; must be a single absolute path),
+//  2. $XDG_CONFIG_HOME/proximitylockd/proximitylockrc,
+//  3. ~/.config/proximitylockd/proximitylockrc.
 func Path() (string, error) {
+	if dir := os.Getenv("CONFIGURATION_DIRECTORY"); dir != "" && filepath.IsAbs(dir) && !strings.Contains(dir, ":") {
+		return filepath.Join(filepath.Clean(dir), FileName), nil
+	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" || !filepath.IsAbs(dir) { // XDG Base Directory spec: relative paths are invalid
 		home, err := os.UserHomeDir()
@@ -55,31 +68,45 @@ func Path() (string, error) {
 		}
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, FileName), nil
+	return filepath.Join(dir, DirName, FileName), nil
 }
 
 // Load reads and validates the file. A missing file means "disabled".
 func Load(path string) Result {
-	f, err := os.Open(path)
+	data, err := readBounded(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Validate(nil)
 	}
-	if err != nil {
-		return failed("Cannot read the configuration file")
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
-	if err != nil {
-		return failed("Cannot read the configuration file")
-	}
-	if len(data) > MaxFileSize {
+	if errors.Is(err, errTooLarge) {
 		return failed("Configuration file is too large")
+	}
+	if err != nil {
+		return failed("Cannot read the configuration file")
 	}
 	groups, err := Parse(string(data))
 	if err != nil {
 		return failed(err.Error())
 	}
 	return Validate(groups)
+}
+
+var errTooLarge = errors.New("configuration file is too large")
+
+// readBounded reads at most MaxFileSize bytes; larger files are an error.
+func readBounded(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileSize {
+		return nil, errTooLarge
+	}
+	return data, nil
 }
 
 func failed(msg string) Result { return Result{Monitor: Monitor{}, Error: msg} }
@@ -183,56 +210,25 @@ func unescape(s string) (string, error) {
 	return b.String(), nil
 }
 
-// Validate applies schema defaults and limits. The limits mirror
-// proximitylock.kcfg and settingsvalidation.cpp; they are re-checked here so a
-// hand-edited file cannot push values outside what the logic was designed for.
+// Validate applies schema defaults and limits (Limits). They are
+// re-checked here so a hand-edited file cannot push values outside what the
+// logic was designed for. A disabled configuration is not checked further.
 func Validate(groups Groups) Result {
-	get := func(group, key string) (string, bool) {
-		v, ok := groups[group][key]
-		return v, ok
-	}
-
-	enabled, err := boolValue(get("General", "Enabled"))
-	if err != nil {
+	settings, err := FromGroups(groups)
+	if errors.Is(err, errEnabled) {
 		return failed("Invalid value for Enabled")
 	}
-	if !enabled {
+	if !settings.Enabled {
 		return Result{}
 	}
-
-	addrRaw, _ := get("General", "DeviceAddress")
-	addr, ok := core.NormalizeAddress(addrRaw)
-	if !ok {
-		return failed("No valid Bluetooth device address configured")
+	if err != nil {
+		return failed(err.Error())
 	}
-
-	lockDistance, e1 := floatValue(get("General", "LockDistance"))(3.0, 0.5, 30)
-	hysteresis, e2 := floatValue(get("General", "Hysteresis"))(1.0, 0.1, 10)
-	if e1 != nil || e2 != nil {
-		return failed("Lock distance or hysteresis out of range")
+	m, err := settings.Monitor()
+	if err != nil {
+		return failed(err.Error())
 	}
-	lockDelay, e1 := intValue(get("General", "LockDelay"))(10, 2, 300)
-	lossTimeout, e2 := intValue(get("General", "SignalLossTimeout"))(30, 5, 600)
-	if e1 != nil || e2 != nil {
-		return failed("Lock delay or signal loss timeout out of range")
-	}
-	p0, e1 := intValue(get("Calibration", "RssiAtOneMeter"))(-60, -100, -20)
-	n, e2 := floatValue(get("Calibration", "PathLossExponent"))(2.5, 1.5, 5)
-	if e1 != nil || e2 != nil {
-		return failed("Calibration values out of range")
-	}
-
-	policy := core.DefaultPolicyConfig()
-	policy.LockDistance = lockDistance
-	// Keep the arm distance meaningful: at least half the lock distance.
-	policy.Hysteresis = math.Min(hysteresis, lockDistance/2)
-	policy.LockDelay = time.Duration(lockDelay) * time.Second
-	policy.SignalLossTimeout = time.Duration(lossTimeout) * time.Second
-	cal := core.Calibration{RSSIAtOneMeter: float64(p0), PathLossExponent: n}
-	if _, err := core.NewEstimator(cal); err != nil || !policy.Valid() {
-		return failed("Inconsistent configuration")
-	}
-	return Result{Monitor: Monitor{Enabled: true, DeviceAddress: addr, Policy: policy, Calibration: cal}}
+	return Result{Monitor: m}
 }
 
 var errRange = errors.New("out of range")

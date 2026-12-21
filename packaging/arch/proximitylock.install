@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+post_install() {
+  # Apply the shipped preset (80-proximitylockd.preset: enable) for all users.
+  systemctl --global preset proximitylockd.service >/dev/null 2>&1 || true
+  cat <<MSG
+==> Proximity Lock is enabled for every user from the next login on.
+==> Pair your device in the Bluetooth settings, then choose it in
+==> System Settings > Security & Privacy > Proximity Lock.
+MSG
+}
+
+pre_remove() {
+  systemctl --global disable proximitylockd.service >/dev/null 2>&1 || true
+}

@@ -467,3 +467,47 @@ func (s *Source) probe() {
 		s.lastSample = now
 	}
 }
+
+// Device is a paired device as offered in the settings UI.
+type Device struct {
+	Address string // identity address, normalized
+	Name    string // sanitised alias
+}
+
+// MaxListedDevices bounds PairedDevices.
+const MaxListedDevices = 256
+
+// PairedDevices lists bonded devices known to bluetoothd. It touches no
+// source state and may be called from any goroutine.
+func (s *Source) PairedDevices(ctx context.Context) ([]Device, error) {
+	var objects managedObjects
+	if err := s.conn.Object(Service, "/").CallWithContext(ctx, objMgrInterface+".GetManagedObjects", 0).Store(&objects); err != nil {
+		return nil, err
+	}
+	devices := []Device{}
+	for _, ifaces := range objects {
+		dev, ok := ifaces[DeviceInterface]
+		if !ok || !boolProp(dev, "Paired") {
+			continue
+		}
+		addr, ok := core.NormalizeAddress(stringProp(dev, "Address"))
+		if !ok {
+			continue
+		}
+		name := stringProp(dev, "Alias")
+		if name == "" {
+			name = stringProp(dev, "Name")
+		}
+		devices = append(devices, Device{Address: addr, Name: textutil.ForDisplay(name)})
+	}
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].Name != devices[j].Name {
+			return devices[i].Name < devices[j].Name
+		}
+		return devices[i].Address < devices[j].Address
+	})
+	if len(devices) > MaxListedDevices {
+		devices = devices[:MaxListedDevices]
+	}
+	return devices, nil
+}

@@ -16,12 +16,18 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/introspect"
+	"github.com/godbus/dbus/v5/prop"
 
 	"proximitylock/internal/bluez"
 	"proximitylock/internal/config"
+	"proximitylock/internal/core"
 	"proximitylock/internal/daemon"
 	"proximitylock/internal/eventloop"
 	"proximitylock/internal/locker"
+	"proximitylock/internal/notify"
+	"proximitylock/internal/settingsapi"
+	"proximitylock/internal/status"
 )
 
 // BusName makes sure only one instance runs per session.
@@ -30,8 +36,6 @@ const BusName = "org.kde.proximitylockd"
 const (
 	tickInterval       = 500 * time.Millisecond
 	configPollInterval = 5 * time.Second
-	kconfigNotifyPath  = "/kconfig/" + config.FileName
-	kconfigInterface   = "org.kde.kconfig.notify"
 )
 
 func main() {
@@ -95,34 +99,48 @@ func run(log *slog.Logger, stop <-chan struct{}) error {
 	}
 	ctrl.Attach(source, lock)
 
+	notifier := notify.New(session, loop, log)
 	var lastStat statKey
+	started, wasEnabled := false, false
+	// reload runs on the loop.
 	reload := func(why string) {
 		lastStat = statOf(cfgPath)
 		res := config.Load(cfgPath)
+		ctrl.SetConfigError(res.Error)
+		notifier.ConfigError(res.Error)
 		if res.Error != "" {
 			log.Error("configuration not usable, monitoring disabled", "error", res.Error, "trigger", why)
 		} else {
 			log.Info("configuration loaded", "enabled", res.Monitor.Enabled, "trigger", why)
+			// Switching off is always announced, so it cannot happen silently.
+			if started && wasEnabled && !res.Monitor.Enabled {
+				notifier.Disabled()
+			}
 		}
+		started, wasEnabled = true, res.Monitor.Enabled
 		ctrl.ApplyConfig(res.Monitor)
+	}
+	statusService, err := status.Export(session, loop, ctrl, func() { reload("D-Bus request") })
+	if err != nil {
+		return err
+	}
+	if err := settingsapi.Export(session, loop, cfgPath, ctrl, source, reload); err != nil {
+		return err
+	}
+	if err := exportIntrospection(session); err != nil {
+		return err
+	}
+	// Hooks are set before the loop runs.
+	ctrl.OnStatusChanged = statusService.Changed
+	ctrl.OnLockError = notifier.LockFailed
+	ctrl.OnStateChanged = func(s core.State) {
+		st := ctrl.Status()
+		notifier.StateChanged(s, st.Reason, st.DeviceName)
 	}
 	loop.Post(func() { reload("start") })
 
-	// Reload triggers: KConfigWatcher notification (KCM saves with Notify),
-	// SIGHUP, and a cheap stat poll for hand edits.
-	if err := session.AddMatchSignal(dbus.WithMatchObjectPath(kconfigNotifyPath), dbus.WithMatchInterface(kconfigInterface), dbus.WithMatchMember("ConfigChanged")); err != nil {
-		return err
-	}
-	sessionSignals := make(chan *dbus.Signal, 16)
-	session.Signal(sessionSignals)
-	go func() {
-		for sig := range sessionSignals {
-			if sig.Path == kconfigNotifyPath && sig.Name == kconfigInterface+".ConfigChanged" {
-				loop.Post(func() { reload("kconfig notify") })
-			}
-		}
-	}()
-	defer session.RemoveSignal(sessionSignals)
+	// Reload triggers besides Settings1 and Status1.ReloadConfiguration:
+	// SIGHUP and a cheap stat poll for hand edits.
 	loop.Every(configPollInterval, func() {
 		if statOf(cfgPath) != lastStat {
 			reload("file changed")
@@ -171,6 +189,20 @@ func run(log *slog.Logger, stop <-chan struct{}) error {
 	loop.Do(source.Close)
 	loop.Stop()
 	return err
+}
+
+// exportIntrospection describes everything on /org/kde/proximitylockd.
+func exportIntrospection(conn *dbus.Conn) error {
+	node := &introspect.Node{
+		Name: string(status.Path),
+		Interfaces: []introspect.Interface{
+			introspect.IntrospectData,
+			prop.IntrospectData,
+			status.IntrospectInterface(),
+			settingsapi.IntrospectInterface(),
+		},
+	}
+	return conn.Export(introspect.NewIntrospectable(node), status.Path, "org.freedesktop.DBus.Introspectable")
 }
 
 type statKey struct {

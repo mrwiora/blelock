@@ -1,5 +1,9 @@
 # Security model
 
+> The sections up to "Reporting" were written for the C++ kded6 module (now in
+> `legacy/`); the threat model, guarantees and limitations apply unchanged to the Go
+> daemon. Go-specific differences follow at the end.
+
 ## What this protects against
 
 The user walks away from an unlocked computer and forgets to lock it. The
@@ -72,4 +76,9 @@ Same guarantees as above, with these differences:
 - **Limitation:** if the daemon is stopped or crash-loops, nothing locks. On a
   lost bus connection while armed it requests a lock before exiting. Keep an
   idle-lock timeout as a backstop.
-- **Limitation:** `/etc/xdg/proximitylockrc` (admin defaults/immutability) is not read.
+- The daemon is the only writer of its configuration
+  (`~/.config/proximitylockd/proximitylockrc`, mode 0600). Its sandbox
+  (`ProtectHome=read-only`) allows writes only to that directory
+  (`ConfigurationDirectory=`). Switching monitoring off is always announced by a
+  notification.
+- **Limitation:** admin defaults in `/etc/xdg` are not read.

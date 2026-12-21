@@ -4,6 +4,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,14 +141,89 @@ func TestLoadFile(t *testing.T) {
 	}
 }
 
-func TestPathHonoursXDG(t *testing.T) {
+func TestPath(t *testing.T) {
+	t.Setenv("CONFIGURATION_DIRECTORY", "")
 	t.Setenv("XDG_CONFIG_HOME", "/cfg")
-	if p, _ := Path(); p != "/cfg/proximitylockrc" {
+	if p, _ := Path(); p != "/cfg/proximitylockd/proximitylockrc" {
 		t.Error(p)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "relative/dir") // invalid per XDG spec → fallback
 	t.Setenv("HOME", "/home/u")
-	if p, _ := Path(); p != "/home/u/.config/proximitylockrc" {
+	if p, _ := Path(); p != "/home/u/.config/proximitylockd/proximitylockrc" {
 		t.Error(p)
+	}
+	t.Setenv("CONFIGURATION_DIRECTORY", "/home/u/.config/proximitylockd/")
+	if p, _ := Path(); p != "/home/u/.config/proximitylockd/proximitylockrc" {
+		t.Error(p)
+	}
+	for _, bad := range []string{"relative", "/a:/b"} {
+		t.Setenv("CONFIGURATION_DIRECTORY", bad)
+		if p, _ := Path(); p != "/home/u/.config/proximitylockd/proximitylockrc" {
+			t.Errorf("%q: %s", bad, p)
+		}
+	}
+}
+
+func TestWriteReadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", FileName)
+	want := Settings{Enabled: true, DeviceAddress: "AA:BB:CC:DD:EE:FF", LockDistance: 4.5, Hysteresis: 0.7,
+		LockDelay: 12, SignalLossTimeout: 40, RssiAtOneMeter: -58, PathLossExponent: 2.2}
+	if err := WriteSettings(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadSettings(path)
+	if err != nil || got != want {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if r := Load(path); !r.Monitor.Enabled || r.Monitor.Policy.LockDistance != 4.5 {
+		t.Fatalf("written file not loadable: %+v", r)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	if len(entries) != 1 {
+		t.Fatalf("temporary files left: %v", entries)
+	}
+}
+
+func TestWriteRejectsInvalid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	base := DefaultSettings()
+	base.DeviceAddress = "AA:BB:CC:DD:EE:FF"
+	mutations := map[string]func(*Settings){
+		"enabled without device": func(s *Settings) { s.Enabled, s.DeviceAddress = true, "" },
+		"lowercase address":      func(s *Settings) { s.DeviceAddress = "aa:bb:cc:dd:ee:ff" },
+		"garbage address":        func(s *Settings) { s.DeviceAddress = "AA:BB:CC:DD:EE:FF\nEnabled=true" },
+		"distance low":           func(s *Settings) { s.LockDistance = 0.4 },
+		"distance nan":           func(s *Settings) { s.LockDistance = math.NaN() },
+		"hysteresis high":        func(s *Settings) { s.Hysteresis = 11 },
+		"delay low":              func(s *Settings) { s.LockDelay = 1 },
+		"timeout high":           func(s *Settings) { s.SignalLossTimeout = 601 },
+		"p0 high":                func(s *Settings) { s.RssiAtOneMeter = -19 },
+		"n inf":                  func(s *Settings) { s.PathLossExponent = math.Inf(1) },
+	}
+	for name, m := range mutations {
+		s := base
+		m(&s)
+		if err := WriteSettings(path, s); err == nil {
+			t.Errorf("%s written", name)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("%s: file created", name)
+		}
+	}
+}
+
+func TestReadSettingsDisabledKeepsValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	_ = os.WriteFile(path, []byte("[General]\nEnabled=false\nDeviceAddress=aa:bb:cc:dd:ee:ff\nLockDelay=20\n"), 0o600)
+	s, err := ReadSettings(path)
+	if err != nil || s.Enabled || s.DeviceAddress != "AA:BB:CC:DD:EE:FF" || s.LockDelay != 20 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	_ = os.WriteFile(path, []byte("[General]\nLockDelay[$e]=$(id)\n"), 0o600)
+	if s, err := ReadSettings(path); err == nil || s != DefaultSettings() {
+		t.Fatalf("malformed file: %+v %v", s, err)
 	}
 }

@@ -40,6 +40,11 @@ type Status struct {
 	SourceReason  string
 	DeviceName    string
 	LastLockError string
+	ConfigError   string
+	Message       string // human-readable summary
+	Enabled       bool
+	LockDistance  float64 // metres; 0 while disabled
+	ArmDistance   float64
 }
 
 // Controller connects source, policy and locker.
@@ -55,6 +60,7 @@ type Controller struct {
 	cfg       config.Monitor
 	lastState core.State
 	lockError string
+	cfgError  string
 
 	tickInterval time.Duration
 	stopTick     func()
@@ -62,6 +68,10 @@ type Controller struct {
 	// Hooks for observers (tests); called on the loop.
 	OnStateChanged  func(core.State)
 	OnLockRequested func(core.LockReason)
+	// OnStatusChanged is called after every input that may change Status.
+	OnStatusChanged func(stateChanged bool)
+	// OnLockError is called when locking failed (screen locker and logind).
+	OnLockError func(err string)
 }
 
 // NewController creates a disabled controller; call Attach before ApplyConfig.
@@ -75,6 +85,12 @@ func (c *Controller) Attach(source Source, locker Locker) {
 	c.source, c.locker = source, locker
 	c.policy.SetSessionLocked(locker.Locked())
 	c.policy.SetSourceAvailable(source.Available())
+}
+
+// SetConfigError records why the configuration was rejected ("" if usable).
+func (c *Controller) SetConfigError(err string) {
+	c.cfgError = err
+	c.notify(false)
 }
 
 // ApplyConfig switches monitoring on, off or to another device.
@@ -152,6 +168,10 @@ func (c *Controller) OnLockedChanged(locked bool) {
 func (c *Controller) OnLockFailed(err string) {
 	c.lockError = err
 	c.log.Error("could not lock the session", "error", err)
+	if c.OnLockError != nil {
+		c.OnLockError(err)
+	}
+	c.notify(false)
 }
 
 // Armed reports whether a lock would follow a loss of signal.
@@ -164,7 +184,13 @@ func (c *Controller) RequestLockNow() {
 	}
 }
 
-func (c *Controller) afterInput() { c.evaluate() }
+func (c *Controller) afterInput() {
+	before := c.lastState
+	c.evaluate()
+	if c.lastState == before {
+		c.notify(false) // new sample / availability: values changed, state did not
+	}
+}
 
 func (c *Controller) evaluate() {
 	action := c.policy.Evaluate(time.Now())
@@ -175,23 +201,63 @@ func (c *Controller) evaluate() {
 		}
 		c.locker.RequestLock()
 	}
+	stateChanged := false
 	if state := c.policy.State(); state != c.lastState {
 		c.log.Info("state", "from", c.lastState.String(), "to", state.String())
 		c.lastState = state
+		stateChanged = true
 		if c.OnStateChanged != nil {
 			c.OnStateChanged(state)
 		}
+	}
+	if stateChanged {
+		c.notify(true)
+	}
+}
+
+func (c *Controller) notify(stateChanged bool) {
+	if c.OnStatusChanged != nil {
+		c.OnStatusChanged(stateChanged)
 	}
 }
 
 // Status returns a snapshot.
 func (c *Controller) Status() Status {
-	s := Status{State: c.policy.State(), Reason: c.policy.Reason(), LastLockError: c.lockError}
+	s := Status{State: c.policy.State(), Reason: c.policy.Reason(), LastLockError: c.lockError, ConfigError: c.cfgError,
+		Enabled: c.policy.State() != core.Disabled}
+	if s.Enabled {
+		s.LockDistance, s.ArmDistance = c.policy.Config().LockDistance, c.policy.Config().ArmDistance()
+	}
 	if c.source != nil {
 		s.Available, s.SourceReason, s.DeviceName = c.source.Available(), c.source.Reason(), c.source.DeviceName()
 	}
 	if rssi, ok := c.filter.Estimate(); ok && c.estimator != nil {
 		s.RSSI, s.HasRSSI, s.Distance = rssi, true, c.estimator.DistanceForRSSI(rssi)
 	}
+	s.Message = message(s)
 	return s
+}
+
+func message(s Status) string {
+	switch {
+	case s.ConfigError != "":
+		return "Configuration error: " + s.ConfigError
+	case s.State == core.Disabled:
+		return "Disabled"
+	case s.State == core.Locking && s.LastLockError != "":
+		return "Could not lock the session: " + s.LastLockError
+	case s.State == core.Locking:
+		return "Locking the session (" + s.Reason.String() + ")"
+	case s.State == core.Locked:
+		return "Session locked"
+	case !s.Available:
+		return s.SourceReason
+	case s.State == core.WaitingForPresence:
+		return "Waiting for the device to come near"
+	case s.State == core.Present:
+		return "Device near"
+	case s.State == core.Departing:
+		return "Device moving away"
+	}
+	return s.State.String()
 }

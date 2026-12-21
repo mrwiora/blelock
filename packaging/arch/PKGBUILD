@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 proximitylock contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Local package build: packaging/arch/make-source.sh creates the source
+# tarball from the working tree and pins its checksum here, then
+#   makepkg -si
+pkgbase=proximitylock
+pkgname=(proximitylock proximitylock-devtools)
+pkgver=0.3.0
+pkgrel=1
+pkgdesc='Lock the Plasma session when a paired Bluetooth device moves away'
+arch=(x86_64)
+url=''  # set when the project is published
+license=('GPL-2.0-or-later')
+makedepends=(cmake extra-cmake-modules go ninja qt6-declarative kcmutils)
+checkdepends=(dbus)
+source=("$pkgbase-$pkgver.tar.gz")
+sha256sums=('SKIP')  # pinned by make-source.sh
+
+_goenv() {
+  export GOPATH="$srcdir/gopath"
+  export GOFLAGS='-trimpath -mod=readonly -modcacherw'
+}
+
+prepare() {
+  _goenv
+  cd "$pkgbase-$pkgver/go"
+  go mod download
+  go mod verify
+}
+
+build() {
+  _goenv
+  cmake -B build -S "$pkgbase-$pkgver" -G Ninja \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DKDE_INSTALL_LIBEXECDIR=lib \
+    -DCMAKE_BUILD_TYPE=None \
+    -DBUILD_TESTING=OFF \
+    -DPROXIMITYLOCK_DEVTOOLS=ON
+  cmake --build build
+}
+
+check() {
+  _goenv
+  cd "$pkgbase-$pkgver/go"
+  go test -count=1 ./...
+}
+
+package_proximitylock() {
+  depends=(bluez dbus kcmutils kirigami plasma-workspace qt6-declarative systemd)
+  install=proximitylock.install
+  DESTDIR="$pkgdir" cmake --install build
+  rm "$pkgdir/usr/bin/proximitysim"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/usr/bin"
+}
+
+package_proximitylock-devtools() {
+  pkgdesc='Bluetooth device simulator for testing proximitylock (private D-Bus buses only)'
+  depends=(dbus)
+  DESTDIR="$pkgdir" cmake --install build --component devtools
+}

@@ -1,127 +1,63 @@
 # Bluetooth Proximity Lock for KDE Plasma 6
 
 Locks your Plasma session when a paired Bluetooth LE device (watch, phone,
-tag) moves away from the computer.
+tag) moves away from the computer. It only ever **locks**; unlocking stays
+with the screen locker. Threat model and limitations: [SECURITY.md](SECURITY.md).
 
-- **kded6 module** `proximitylock`: background monitoring (the same mechanism BlueDevil and other Plasma services use)
-- **System Settings module** *Security & Privacy → Proximity Lock*: device selection, thresholds, calibration, live status
-- Targets Plasma 6.8 / KDE Frameworks 6.32 / Qt 6.12 (minimums: KF 6.10, Qt 6.8)
-
-It only ever **locks**. Unlocking stays with the screen locker. See
-[SECURITY.md](SECURITY.md) for the threat model and limitations.
-
-## How it works
+| Part | Where | Role |
+|---|---|---|
+| `proximitylockd` | [`go/`](go/README.md) | daemon (systemd user service): all logic, validation, config writes, notifications |
+| `proximitysim` | [`go/`](go/README.md#proximity-simulator) | simulated device on private D-Bus buses, for testing without hardware |
+| KDE integration | [`kde/`](kde/README.md) | System Settings page and Plasma widget — presentation only |
+| Packaging | `packaging/arch/` | PKGBUILD (split: `proximitylock`, `proximitylock-devtools`) |
+| C++ kded6 module | [`legacy/`](legacy/README.md) | first implementation, kept as reference; not built or maintained |
 
 ```mermaid
-sequenceDiagram
-    participant D as BLE device
-    participant B as bluetoothd
-    participant K as kded6 / proximitylock
-    participant L as kscreenlocker
-    K->>B: SetDiscoveryFilter(le, RSSI=-127, DuplicateData) + StartDiscovery<br/>(own system-bus connection)
-    loop every advertisement
-        D-->>B: ADV_IND
-        B-->>K: PropertiesChanged(Device1.RSSI)
-        K->>K: Kalman filter → log-distance estimate → policy
-    end
-    Note over K: far > LockDelay, or no signal > SignalLossTimeout,<br/>or Bluetooth gone
-    K->>L: org.freedesktop.ScreenSaver.Lock()
-    L-->>K: ActiveChanged(true)
-    Note over K: (no confirmation → logind Session.Lock, retried)
+flowchart LR
+  B[(bluetoothd)] -- RSSI --> D[proximitylockd<br/>filter → estimate → policy]
+  D -- Lock --> L[(kscreenlocker / logind)]
+  D -- status, settings over D-Bus --> UI[KCM + Plasma widget]
+  D -- notifications --> N[(Plasma notifications)]
 ```
 
-Distance: `d = 10^((RSSI@1m − RSSI) / (10·n))`, with *RSSI@1m* and *n*
-calibrated in the KCM.
+Build, test, install and the D-Bus interfaces: [go/README.md](go/README.md).
+Planning and decisions: [PLAN.md](PLAN.md).
 
-| State | Meaning |
-|---|---|
-| Disabled | Feature off or configuration invalid |
-| WaitingForPresence | Enabled, device not (yet) seen within `LockDistance − Hysteresis` |
-| Present | Armed |
-| Departing | Beyond `LockDistance`, `LockDelay` running |
-| Locking | Lock requested, repeated until confirmed |
-| Locked | Waiting for the user to unlock; then back to WaitingForPresence |
+## Install
 
-## Source layout
+**Arch Linux** (package from the working tree):
 
-| Path | Content |
-|---|---|
-| `src/core/` | Pure logic: `RssiFilter`, `DistanceEstimator`, `ProximityPolicy`, address validation (Qt Core only) |
-| `src/settings/` | KConfigXT schema `proximitylock.kcfg` + validation into runtime config |
-| `src/daemon/` | `ProximitySource`/`SessionLocker` interfaces, BluezQt and ScreenSaver implementations, `ProximityLockController`, `ProximityLockModule` (KDED) |
-| `src/kcm/` | QML KCM (`KQuickManagedConfigModule`) |
-| `autotests/` | Unit tests; `integration/` runs the real daemon classes against fake bluetoothd + kscreenlocker on private D-Bus buses |
-| `tools/container/` | Reproducible build/test container |
+```
+packaging/arch/make-source.sh          # source tarball + checksum into the PKGBUILD
+cd packaging/arch && makepkg -si       # proximitylock (+ proximitylock-devtools, optional)
+```
 
-New sensors (e.g. a different radio) implement `ProximitySource`; other lock
-back ends implement `SessionLocker`. The controller and policy stay untouched.
+**Other distributions** (needs Go, CMake, extra-cmake-modules, Qt 6.8+, KF 6.10+ incl. KCMUtils):
 
-## Build and install
-
-Dependencies (Arch package names): `extra-cmake-modules qt6-base qt6-declarative
-bluez-qt kconfig kcoreaddons kdbusaddons ki18n knotifications kcmutils kirigami`.
-
-```sh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr
+```
+cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DKDE_INSTALL_LIBEXECDIR=lib
 cmake --build build
 sudo cmake --install build
+sudo systemctl --global preset proximitylockd.service     # what the Arch package does
 ```
 
-Then load the module without logging out (it autoloads from the next login on):
+Then:
 
-```sh
-qdbus6 org.kde.kded6 /kded org.kde.kded6.loadModule proximitylock
-```
+1. Pair the device in the Bluetooth settings.
+2. System Settings › Security & Privacy › **Proximity Lock**: choose the device, Apply.
 
-and open *System Settings → Security & Privacy → Proximity Lock*, or:
+The daemon is enabled for every user (preset) and is also started on demand when the
+settings page opens (D-Bus activation). The tray widget appears while it runs (from the
+next login on). Installed files:
 
-```sh
-kcmshell6 kcm_proximitylock
-```
+| Path | |
+|---|---|
+| `/usr/lib/proximitylockd` | daemon (started by systemd, not a user command) |
+| `/usr/lib/systemd/user/proximitylockd.service`, `…/user-preset/80-proximitylockd.preset` | sandboxed user unit, enabled by default |
+| `/usr/share/dbus-1/services/org.kde.proximitylockd.service` | D-Bus activation via the unit |
+| `/usr/share/applications/proximitylockd.desktop` | notification identity |
+| `/usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_proximitylockd.so` | settings page |
+| `/usr/share/plasma/plasmoids/org.kde.proximitylockd/` | tray widget |
+| `/usr/bin/proximitysim` | simulator, only with `proximitylock-devtools` / `-DPROXIMITYLOCK_DEVTOOLS=ON` |
 
-### Setup
-
-1. Pair the device in *System Settings → Bluetooth* (pairing is required).
-2. Select it, enable *Lock the screen when the device moves away*, apply.
-3. Calibrate: hold the device 1 m from the computer for a few seconds and press
-   *Use Current Signal as 1 m Reference*, then apply. Walk away and watch *Live
-   Status* to tune *Lock at distance* and *Environment factor*.
-
-## Tests
-
-No local toolchain needed; everything runs in a container (Docker):
-
-```sh
-tools/container/build-and-test.sh          # build, unit tests, integration tests
-tools/container/build-and-test.sh smoke    # + real kded6 loading the module
-```
-
-Natively, with the dependencies plus `dbus`:
-
-```sh
-ctest --test-dir build --output-on-failure
-```
-
-The integration test never touches the real buses: `run-with-private-buses.sh`
-starts two private `dbus-daemon`s, and the fake services refuse to start
-without them.
-
-## Debugging
-
-```sh
-# status
-qdbus6 org.kde.kded6 /modules/proximitylock org.kde.proximitylock.state
-qdbus6 org.kde.kded6 /modules/proximitylock org.kde.proximitylock.estimatedDistance
-# logs (info level by default; enable debug with kdebugsettings or qtlogging.ini)
-journalctl --user -f | grep -i proximitylock
-```
-
-## Licence
-
-GPL-2.0-or-later, see `LICENSES/`.
-
-## Go alternative
-
-`go/` contains a standalone Go daemon (systemd user service) with the same
-behaviour and configuration file, run instead of the kded6 module. See
-[`go/README.md`](go/README.md).
+Settings: `~/.config/proximitylockd/proximitylockrc` (written by the daemon only).

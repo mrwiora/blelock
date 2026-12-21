@@ -14,6 +14,8 @@
 package fakes
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,11 +50,24 @@ type Bluez struct {
 	advJitter   int
 	advIndex    int
 	stop        chan struct{}
+	address     string
+	path        dbus.ObjectPath
 }
 
-// NewBluez claims org.bluez on conn and starts advertising simulation.
+// NewBluez claims org.bluez on conn with the default paired device
+// (DeviceAddress, "Test Watch") and starts the advertising simulation.
 func NewBluez(conn *dbus.Conn) (*Bluez, error) {
-	b := &Bluez{conn: conn, powered: true, device: true, paired: true, name: "Test Watch",
+	return NewBluezDevice(conn, DeviceAddress, "Test Watch")
+}
+
+// NewBluezDevice is NewBluez with a chosen identity address (normalized,
+// "AA:BB:CC:DD:EE:FF") and name.
+func NewBluezDevice(conn *dbus.Conn, address, name string) (*Bluez, error) {
+	path := AdapterPath + dbus.ObjectPath("/dev_"+strings.ReplaceAll(address, ":", "_"))
+	if !path.IsValid() {
+		return nil, fmt.Errorf("invalid device address %q", address)
+	}
+	b := &Bluez{conn: conn, powered: true, device: true, paired: true, name: name, address: address, path: path,
 		clients: map[string]bool{}, filters: map[string]props{}, stop: make(chan struct{})}
 	if err := conn.Export(objectManager{b}, "/", "org.freedesktop.DBus.ObjectManager"); err != nil {
 		return nil, err
@@ -72,7 +87,7 @@ func (b *Bluez) Close() { close(b.stop) }
 
 func (b *Bluez) deviceProps() map[string]props {
 	p := props{
-		"Address":     dbus.MakeVariant(DeviceAddress),
+		"Address":     dbus.MakeVariant(b.address),
 		"AddressType": dbus.MakeVariant("public"),
 		"Name":        dbus.MakeVariant(b.name),
 		"Alias":       dbus.MakeVariant(b.name),
@@ -104,7 +119,7 @@ func (o objectManager) GetManagedObjects() (managed, *dbus.Error) {
 		}},
 	}
 	if b.device {
-		m[DevicePath] = b.deviceProps()
+		m[b.path] = b.deviceProps()
 	}
 	return m, nil
 }
@@ -194,7 +209,7 @@ func (b *Bluez) setRSSILocked(v int16) {
 		}
 	}
 	b.rssi = v
-	b.emitProps(DevicePath, "org.bluez.Device1", props{"RSSI": dbus.MakeVariant(v)})
+	b.emitProps(b.path, "org.bluez.Device1", props{"RSSI": dbus.MakeVariant(v)})
 }
 
 func (b *Bluez) proximityFilterLocked() bool {
@@ -252,7 +267,7 @@ func (b *Bluez) RemoveDevice() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.device, b.rssi = false, 0
-	_ = b.conn.Emit("/", "org.freedesktop.DBus.ObjectManager.InterfacesRemoved", DevicePath, []string{"org.bluez.Device1"})
+	_ = b.conn.Emit("/", "org.freedesktop.DBus.ObjectManager.InterfacesRemoved", b.path, []string{"org.bluez.Device1"})
 }
 
 // AddDevice (re-)adds the device.
@@ -260,7 +275,7 @@ func (b *Bluez) AddDevice(paired bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.device, b.paired, b.rssi = true, paired, 0
-	_ = b.conn.Emit("/", "org.freedesktop.DBus.ObjectManager.InterfacesAdded", DevicePath, b.deviceProps())
+	_ = b.conn.Emit("/", "org.freedesktop.DBus.ObjectManager.InterfacesAdded", b.path, b.deviceProps())
 }
 
 // SetName changes the device alias (remote controlled in reality).
@@ -268,7 +283,7 @@ func (b *Bluez) SetName(name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.name = name
-	b.emitProps(DevicePath, "org.bluez.Device1", props{"Alias": dbus.MakeVariant(name)})
+	b.emitProps(b.path, "org.bluez.Device1", props{"Alias": dbus.MakeVariant(name)})
 }
 
 // DiscoveryClients returns the unique names with a running discovery session.
@@ -294,4 +309,25 @@ func (b *Bluez) StartDiscoveryCalls() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.startCalls
+}
+
+// State is a snapshot of the fake.
+type State struct {
+	Address, Name       string
+	Powered, Device     bool
+	Paired, Advertising bool
+	RSSI                int16 // current property value, 0 = invalid
+	AdvertisedRSSI      int16
+	Jitter              int
+	DiscoveryClients    int
+	StartDiscoveryCalls int
+}
+
+// State returns a snapshot.
+func (b *Bluez) State() State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return State{Address: b.address, Name: b.name, Powered: b.powered, Device: b.device, Paired: b.paired,
+		Advertising: b.advertise, RSSI: b.rssi, AdvertisedRSSI: b.advRSSI, Jitter: b.advJitter,
+		DiscoveryClients: len(b.clients), StartDiscoveryCalls: b.startCalls}
 }

@@ -6,6 +6,7 @@
 #   go/tools/test.sh            vet + unit + integration tests (race detector on)
 #   go/tools/test.sh tidy       additionally update go.mod/go.sum (source mounted read-write)
 #   go/tools/test.sh vuln       additionally run govulncheck (needs network)
+#   go/tools/test.sh smoke      additionally run the real binaries against the simulator
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -27,7 +28,9 @@ docker run --rm \
         test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt: files need formatting" >&2; exit 1; }
         go vet ./...
         go test -race -timeout 5m -count=1 ./...
-        CGO_ENABLED=0 go build -trimpath -buildmode=pie -ldflags=-s -o /tmp/proximitylockd ./cmd/proximitylockd
-        ls -l /tmp/proximitylockd
+        mkdir -p /tmp/bin
+        CGO_ENABLED=0 go build -trimpath -buildmode=pie -ldflags=-s -o /tmp/bin/ ./cmd/...
+        ls -l /tmp/bin
+        if [ "${1:-}" = smoke ]; then BIN=/tmp/bin tools/sim-smoke.sh; fi
         if [ "${1:-}" = vuln ]; then go run golang.org/x/vuln/cmd/govulncheck@latest ./...; fi
     ' sh "${1:-}"
