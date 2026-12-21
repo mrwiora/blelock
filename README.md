@@ -32,6 +32,21 @@ packaging/arch/make-source.sh          # source tarball + checksum into the PKGB
 cd packaging/arch && makepkg -si       # proximitylock (+ proximitylock-devtools, optional)
 ```
 
+**Arch Linux, released packages:** every published GitHub release gets
+`proximitylock-*.pkg.tar.zst`, `proximitylock-devtools-*` and `SHA256SUMS`
+attached by the workflow `.github/workflows/release-arch.yml`:
+
+```
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify proximitylock-0.3.0-1-x86_64.pkg.tar.zst --repo <owner>/<repo>
+sudo pacman -U proximitylock-0.3.0-1-x86_64.pkg.tar.zst
+```
+
+Releasing: set `project(VERSION)` in `CMakeLists.txt`, then publish a release with
+the tag `vX.Y.Z` (the workflow refuses a tag that differs from the project version).
+The same build runs locally: `docker run --rm -v "$PWD":/src:ro -v "$PWD/out":/out
+archlinux:base-devel sh /src/packaging/arch/ci-build.sh X.Y.Z /out`.
+
 **Other distributions** (needs Go, CMake, extra-cmake-modules, Qt 6.8+, KF 6.10+ incl. KCMUtils):
 
 ```

@@ -418,6 +418,30 @@ settings page restarts a stopped daemon via D-Bus activation, `pacman -R` remove
 the global enable link (user settings stay). Known: a daemon already running in a session keeps
 running after package removal until logout; Go binary no longer stripped by CMake (makepkg strips).
 
+## Iteration 5 — Arch packages from a GitHub release (2026-12-21)
+
+Goal: publishing a GitHub release builds the Arch packages in CI and attaches them to the
+release, with checksums and build provenance.
+
+```mermaid
+flowchart LR
+  R[release published<br/>tag vX.Y.Z] --> B["build (archlinux container, read-only token)<br/>packaging/arch/ci-build.sh:<br/>version check → make-source.sh → makepkg (check() = Go tests)"]
+  B --> A[artifact: *.pkg.tar.zst + SHA256SUMS<br/>+ build provenance attestation]
+  A --> P["publish (contents: write)<br/>gh release upload"]
+```
+
+- [x] 1. `packaging/arch/ci-build.sh`: validated version, tag must equal `project(VERSION)` in
+      CMakeLists.txt, unprivileged `makepkg`, SHA256SUMS; runnable locally in Docker
+- [x] 2. `.github/workflows/release-arch.yml`: on `release: published` (+ manual run without upload);
+      actions pinned by commit SHA, image pinned by digest, least-privilege permissions per job,
+      no untrusted input expanded in shell
+- [x] 3. Local run of ci-build.sh in the pinned image; docs
+
+Not included: package signing (needs a key and secret management; open question).
+Verified locally in the pinned image (full makepkg incl. Go tests, 3 packages + SHA256SUMS),
+negative version cases rejected, workflow clean under actionlint (incl. shellcheck). The workflow
+itself has not run on GitHub yet: the repository has no remote.
+
 ## Open questions (iteration 2)
 
 1. ~~Daemon language~~ → Go alternative in `go/`, C++ kept (2026-12-18).
