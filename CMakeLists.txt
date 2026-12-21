@@ -8,7 +8,7 @@
 #   cmake --build build
 #   sudo cmake --install build
 cmake_minimum_required(VERSION 3.22)
-project(proximitylock VERSION 0.3.0 LANGUAGES CXX)
+project(proximitylock VERSION 0.1.0 LANGUAGES CXX)
 
 find_package(ECM 6.10 REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})

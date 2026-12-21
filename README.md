@@ -38,8 +38,8 @@ attached by the workflow `.github/workflows/release-arch.yml`:
 
 ```
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify proximitylock-0.3.0-1-x86_64.pkg.tar.zst --repo <owner>/<repo>
-sudo pacman -U proximitylock-0.3.0-1-x86_64.pkg.tar.zst
+gh attestation verify proximitylock-0.1.0-1-x86_64.pkg.tar.zst --repo mrwiora/blelock
+sudo pacman -U proximitylock-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
 Releasing: set `project(VERSION)` in `CMakeLists.txt`, then publish a release with

@@ -15,9 +15,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # Validate before using the value anywhere.
 printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' \
     || { echo "error: version must be X.Y.Z" >&2; exit 1; }
+# The release tag must match the version declared in the source, so the
+# package, the CMake project and the Plasma widget all report the same version.
 project_version=$(sed -n 's/^project(proximitylock VERSION \([0-9.]*\).*/\1/p' "$root/CMakeLists.txt")
-[ "$version" = "$project_version" ] \
-    || { echo "error: version $version != project(VERSION) $project_version in CMakeLists.txt" >&2; exit 1; }
+widget_version=$(sed -n 's/.*"Version": "\([0-9.]*\)".*/\1/p' "$root/kde/plasmoid/org.kde.proximitylockd/metadata.json")
+if [ "$version" != "$project_version" ] || [ "$version" != "$widget_version" ]; then
+    echo "::error::Release/tag version $version does not match the source (CMakeLists.txt project(VERSION) $project_version, widget metadata.json $widget_version). Set both to $version, commit, and point the tag at that commit." >&2
+    exit 1
+fi
 
 # Build dependencies only (makepkg -d): the runtime dependencies (plasma-workspace, …)
 # are not needed to build. dbus provides dbus-daemon for the integration tests in check().

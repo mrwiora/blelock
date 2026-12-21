@@ -6,7 +6,7 @@
 #   makepkg -si
 pkgbase=proximitylock
 pkgname=(proximitylock proximitylock-devtools)
-pkgver=0.3.0
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Lock the Plasma session when a paired Bluetooth device moves away'
 arch=(x86_64)
